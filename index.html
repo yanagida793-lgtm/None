@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>リアルタイム住所＆県境音声ナビ</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Leaflet CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    #map {
+      height: 260px;
+      width: 100%;
+      border-radius: 0.75rem;
+      z-index: 10;
+    }
+    .pulse-dot {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background-color: #10B981;
+      box-shadow: 0 0 0 rgba(16, 185, 129, 0.4);
+      animation: pulse 1.5s infinite;
+    }
+    .pulse-dot.speaking {
+      background-color: #EC4899;
+      box-shadow: 0 0 0 rgba(236, 72, 153, 0.4);
+      animation: pulse 0.6s infinite;
+    }
+    .pulse-dot.error {
+      background-color: #EF4444;
+      box-shadow: 0 0 0 rgba(239, 68, 68, 0.4);
+      animation: none;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+      70% { box-shadow: 0 0 0 10px rgba(16, 185, 129, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 font-sans min-h-screen pb-12">
+
+  <!-- Header -->
+  <header class="bg-indigo-600 text-white p-4 shadow-md sticky top-0 z-50">
+    <div class="max-w-md mx-auto flex items-center justify-between">
+      <div class="flex items-center space-x-2">
+        <i data-lucide="map-pin" class="w-6 h-6"></i>
+        <h1 class="font-bold text-lg">現在地住所＆県境ナビ</h1>
+      </div>
+      <div id="statusBadge" class="flex items-center space-x-2 bg-indigo-800/60 px-3 py-1 rounded-full text-xs font-medium">
+        <span id="dot" class="pulse-dot"></span>
+        <span id="statusText">計測準備中</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-md mx-auto p-4 space-y-4">
+
+    <!-- Toast Notification -->
+    <div id="toast" class="hidden p-3 rounded-lg text-xs text-center font-medium transition-all duration-300"></div>
+
+    <!-- Audio Unlock Banner -->
+    <div id="unlockBanner" class="bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-xl shadow-md p-4 flex flex-col items-center justify-center text-center space-y-2">
+      <div class="flex items-center space-x-2 font-bold text-base">
+        <i data-lucide="volume-x" class="w-5 h-5 animate-bounce"></i>
+        <span>県境の音声案内をスタート</span>
+      </div>
+      <p class="text-xs text-amber-100">ブラウザの仕様により、ボタンをタップすると音声機能が有効化されます。</p>
+      <button onclick="unlockAudio()" class="w-full bg-white text-orange-600 font-extrabold py-3 px-4 rounded-lg text-sm shadow hover:bg-orange-50 transition cursor-pointer flex items-center justify-center space-x-2 mt-1">
+        <i data-lucide="volume-2" class="w-5 h-5"></i>
+        <span>タップして音声案内を許可</span>
+      </button>
+    </div>
+
+    <!-- Main Address Card -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
+      <div class="flex justify-between items-center border-b border-slate-100 pb-2">
+        <div class="flex items-center space-x-2">
+          <span class="text-xs font-bold text-indigo-600 tracking-wider uppercase">現在地の住所</span>
+          <span id="prefTag" class="hidden bg-indigo-100 text-indigo-800 font-bold px-2 py-0.5 rounded text-[10px]">---</span>
+        </div>
+        <span id="updateTime" class="text-xs text-slate-400">---</span>
+      </div>
+
+      <div>
+        <h2 id="addressMain" class="text-xl font-bold text-slate-900 leading-snug">
+          位置情報を取得中...
+        </h2>
+        <p id="addressSub" class="text-sm text-slate-500 mt-1">
+          現在地または選択場所の住所が表示されます
+        </p>
+      </div>
+
+      <!-- Border Alert Banner -->
+      <div id="borderAlert" class="bg-indigo-50 border border-indigo-200 rounded-lg p-3 flex items-start space-x-2.5 text-xs text-indigo-900">
+        <i data-lucide="megaphone" class="w-4 h-4 text-indigo-600 flex-shrink-0 mt-0.5"></i>
+        <div>
+          <span class="font-bold">県境アナウンス:</span>
+          <p id="alertMsg" class="mt-0.5 text-indigo-700">都道府県を跨ぐと「〇〇県に入りました」と音声案内します。</p>
+        </div>
+      </div>
+
+      <div class="flex gap-2 pt-1">
+        <button id="copyBtn" onclick="copyAddress()" class="flex-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-medium py-2.5 px-4 rounded-lg text-sm flex items-center justify-center space-x-2 transition cursor-pointer">
+          <i data-lucide="copy" class="w-4 h-4"></i>
+          <span>住所をコピー</span>
+        </button>
+        <button id="voiceToggleBtn" onclick="toggleVoice()" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-medium px-4 rounded-lg text-sm flex items-center justify-center space-x-1 transition cursor-pointer" title="音声切り替え">
+          <i id="voiceIcon" data-lucide="volume-2" class="w-4 h-4"></i>
+          <span id="voiceText">音声ON</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Map View -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-3 space-y-2">
+      <div id="map"></div>
+      <div class="flex justify-between items-center text-xs text-slate-500 px-1 pt-1">
+        <span><i data-lucide="crosshair" class="w-3.5 h-3.5 inline mr-1 text-indigo-600"></i>精度: ±<span id="accuracyVal">-</span>m</span>
+        <button onclick="centerMap()" class="text-indigo-600 font-medium hover:underline flex items-center">
+          <i data-lucide="navigation" class="w-3.5 h-3.5 mr-1"></i>現在地に合わせる
+        </button>
+      </div>
+    </div>
+
+    <!-- Telemetry Data -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
+      <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3">リアルタイム移動データ</h3>
+      <div class="grid grid-cols-2 gap-3">
+        <div class="bg-slate-50 p-3 rounded-lg border border-slate-100">
+          <div class="text-xs text-slate-500 flex items-center mb-1">
+            <i data-lucide="compass" class="w-3.5 h-3.5 mr-1 text-slate-400"></i>緯度・経度
+          </div>
+          <div id="coordsVal" class="text-xs font-mono font-bold text-slate-700 truncate">---, ---</div>
+        </div>
+        <div class="bg-slate-50 p-3 rounded-lg border border-slate-100">
+          <div class="text-xs text-slate-500 flex items-center mb-1">
+            <i data-lucide="gauge" class="w-3.5 h-3.5 mr-1 text-slate-400"></i>移動速度
+          </div>
+          <div id="speedVal" class="text-sm font-bold text-slate-700">0.0 km/h</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Test & Simulation Buttons -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 space-y-3">
+      <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider">県境跨ぎシミュレーション</h3>
+      <div class="grid grid-cols-3 gap-2">
+        <button onclick="simLocation(35.803, 139.728, '埼玉県川口市')" class="bg-slate-100 hover:bg-indigo-50 border border-slate-200 p-2 rounded-lg text-xs font-bold text-slate-700 transition cursor-pointer text-center">
+          埼玉県 (川口)
+        </button>
+        <button onclick="simLocation(35.792, 139.724, '東京都足立区')" class="bg-slate-100 hover:bg-indigo-50 border border-slate-200 p-2 rounded-lg text-xs font-bold text-slate-700 transition cursor-pointer text-center">
+          東京都 (足立)
+        </button>
+        <button onclick="simLocation(35.530, 139.702, '神奈川県川崎市')" class="bg-slate-100 hover:bg-indigo-50 border border-slate-200 p-2 rounded-lg text-xs font-bold text-slate-700 transition cursor-pointer text-center">
+          神奈川県 (川崎)
+        </button>
+      </div>
+      <button id="gpsBtn" onclick="startGPS()" class="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-2.5 px-4 rounded-lg text-xs flex items-center justify-center space-x-2 transition cursor-pointer mt-2">
+        <i data-lucide="radio" class="w-4 h-4"></i>
+        <span>GPSによるリアルタイム追跡を起動</span>
+      </button>
+    </div>
+
+  </main>
+
+  <script>
+    // State
+    let map = null;
+    let marker = null;
+    let circle = null;
+    let watchId = null;
+    let currentLat = 35.803;
+    let currentLng = 139.728;
+    let currentAddress = "";
+    let currentPrefecture = "";
+    let isVoiceEnabled = true;
+    let audioUnlocked = false;
+    let japaneseVoice = null;
+
+    lucide.createIcons();
+
+    // DOM Elements
+    const addressMain = document.getElementById('addressMain');
+    const addressSub = document.getElementById('addressSub');
+    const prefTag = document.getElementById('prefTag');
+    const alertMsg = document.getElementById('alertMsg');
+    const updateTime = document.getElementById('updateTime');
+    const statusText = document.getElementById('statusText');
+    const dot = document.getElementById('dot');
+    const accuracyVal = document.getElementById('accuracyVal');
+    const coordsVal = document.getElementById('coordsVal');
+    const speedVal = document.getElementById('speedVal');
+    const toast = document.getElementById('toast');
+    const unlockBanner = document.getElementById('unlockBanner');
+    const voiceText = document.getElementById('voiceText');
+
+    // Speech Setup
+    function loadVoices() {
+      if ('speechSynthesis' in window) {
+        const voices = window.speechSynthesis.getVoices();
+        japaneseVoice = voices.find(v => v.lang === 'ja-JP' || v.lang === 'ja_JP') || voices.find(v => v.lang.includes('ja'));
+      }
+    }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.onvoiceschanged = loadVoices;
+      loadVoices();
+    }
+
+    function unlockAudio() {
+      if (!('speechSynthesis' in window)) {
+        showToast("お使いの環境は音声機能に対応していません", true);
+        return;
+      }
+      window.speechSynthesis.cancel();
+      // 音声の解放確認用テキスト（ひらがな指定）
+      const dummy = new SpeechSynthesisUtterance("おんせいナビゲーションをかいしします");
+      dummy.lang = 'ja-JP';
+      if (japaneseVoice) dummy.voice = japaneseVoice;
+
+      dummy.onstart = () => {
+        audioUnlocked = true;
+        unlockBanner.classList.add('hidden');
+        showToast("音声案内が有効になりました！");
+      };
+      window.speechSynthesis.speak(dummy);
+    }
+
+    function speakText(text) {
+      if (!isVoiceEnabled || !('speechSynthesis' in window)) return;
+
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'ja-JP';
+      utterance.rate = 1.0;
+      utterance.pitch = 1.0;
+      if (japaneseVoice) utterance.voice = japaneseVoice;
+
+      utterance.onstart = () => {
+        dot.className = "pulse-dot speaking";
+        statusText.textContent = "音声案内中";
+      };
+
+      utterance.onend = () => {
+        dot.className = "pulse-dot";
+        statusText.textContent = "リアルタイム同期中";
+      };
+
+      window.speechSynthesis.speak(utterance);
+    }
+
+    function toggleVoice() {
+      isVoiceEnabled = !isVoiceEnabled;
+      if (isVoiceEnabled) {
+        voiceText.textContent = "音声ON";
+        showToast("音声案内をONにしました");
+      } else {
+        voiceText.textContent = "音声OFF";
+        showToast("音声案内をOFFにしました");
+      }
+    }
+
+    function showToast(msg, isError = false) {
+      toast.textContent = msg;
+      toast.className = `p-3 rounded-lg text-xs text-center font-medium transition-all duration-300 ${
+        isError ? 'bg-red-100 text-red-700 border border-red-200' : 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+      }`;
+      toast.classList.remove('hidden');
+      setTimeout(() => { toast.classList.add('hidden'); }, 3000);
+    }
+
+    // Map Setup
+    function initMap(lat, lng) {
+      if (map) {
+        map.setView([lat, lng], 15);
+        marker.setLatLng([lat, lng]);
+        circle.setLatLng([lat, lng]);
+        return;
+      }
+
+      map = L.map('map', { zoomControl: false }).setView([lat, lng], 15);
+
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+      }).addTo(map);
+
+      const customIcon = L.divIcon({
+        className: 'custom-pin',
+        html: `<div style="background-color:#4F46E5; width:16px; height:16px; border-radius:50%; border:3px solid white; box-shadow:0 0 8px rgba(0,0,0,0.4);"></div>`,
+        iconSize: [16, 16],
+        iconAnchor: [8, 8]
+      });
+
+      marker = L.marker([lat, lng], { icon: customIcon }).addTo(map);
+      circle = L.circle([lat, lng], { radius: 20, color: '#6366F1', fillColor: '#6366F1', fillOpacity: 0.15, weight: 1 }).addTo(map);
+      
+      L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+      map.on('click', (e) => {
+        const { lat, lng } = e.latlng;
+        processPosition(lat, lng, 10, 0, "地図クリック");
+      });
+    }
+
+    function centerMap() {
+      if (map) map.setView([currentLat, currentLng], 16);
+    }
+
+    // Core Address & Prefectural Logic
+    async function processPosition(lat, lng, accuracy = 20, speed = 0, sourceName = "GPS") {
+      currentLat = lat;
+      currentLng = lng;
+
+      coordsVal.textContent = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+      accuracyVal.textContent = Math.round(accuracy);
+      speedVal.textContent = `${(speed ? speed * 3.6 : 0).toFixed(1)} km/h`;
+      statusText.textContent = "リアルタイム同期中";
+      dot.className = "pulse-dot";
+
+      initMap(lat, lng);
+
+      try {
+        const response = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=ja`,
+          { headers: { 'Accept-Language': 'ja' } }
+        );
+        const data = await response.json();
+
+        if (data && data.address) {
+          const addr = data.address;
+          const pref = addr.province || addr.state || "";
+          const city = addr.city || addr.ward || addr.suburb || addr.town || addr.village || "";
+          const sub = addr.quarter || addr.neighbourhood || addr.road || "";
+          const houseNum = addr.house_number || "";
+
+          const mainStr = `${pref}${city}${sub} ${houseNum}`.trim();
+          const fullStr = data.display_name;
+
+          addressMain.textContent = mainStr || "住所特定完了";
+          addressSub.textContent = fullStr;
+          currentAddress = `${mainStr} (${fullStr})`;
+
+          if (pref) {
+            prefTag.textContent = pref;
+            prefTag.classList.remove('hidden');
+          }
+
+          // 県境の判定＆アナウンス
+          if (currentPrefecture !== "" && currentPrefecture !== pref) {
+            // 画面表示用（漢字表記）
+            alertMsg.textContent = `【県境移動】${pref}に入りました。`;
+            
+            // 音声読み上げ用（誤読防止のため「はいりました」とひらがな指定）
+            const speechStr = `${pref}にはいりました。`;
+            speakText(speechStr);
+            
+            showToast(`県境を跨ぎました: ${pref}`);
+          } else if (currentPrefecture === "") {
+            alertMsg.textContent = `現在地: ${pref} 内をナビゲーション中`;
+          }
+
+          currentPrefecture = pref;
+
+          const now = new Date();
+          updateTime.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        }
+      } catch (err) {
+        console.error("Geocoding failed:", err);
+      }
+    }
+
+    // GPS & Simulation Triggers
+    function startGPS() {
+      if (!navigator.geolocation) {
+        showToast("GPS機能に対応していません", true);
+        return;
+      }
+      statusText.textContent = "測位中...";
+      
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const { latitude, longitude, accuracy, speed } = pos.coords;
+          processPosition(latitude, longitude, accuracy, speed, "GPS");
+        },
+        (err) => {
+          showToast("GPS取得に失敗しました。シミュレーションモードをお試しください。", true);
+          dot.className = "pulse-dot error";
+          statusText.textContent = "GPSエラー";
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+      );
+    }
+
+    function simLocation(lat, lng, label) {
+      if (watchId) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      processPosition(lat, lng, 10, 0, label);
+    }
+
+    function copyAddress() {
+      if (!currentAddress) {
+        showToast("住所データがまだありません", true);
+        return;
+      }
+      const tempInput = document.createElement("textarea");
+      tempInput.value = currentAddress;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand("copy");
+      document.body.removeChild(tempInput);
+      showToast("住所をコピーしました！");
+    }
+
+    window.onload = () => {
+      // 初期描画（埼玉県川口市）
+      simLocation(35.803, 139.728, "初期データ");
+    };
+  </script>
+</body>
+</html>
